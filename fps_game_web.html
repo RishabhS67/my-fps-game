@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>FPS Weapon Match Game</title>
+<style>
+  body { margin: 0; overflow: hidden; font-family: system-ui, sans-serif; background: #000; color: #fff; }
+  canvas { display: block; }
+  #menu { position: fixed; inset: 0; background: rgba(0,0,0,0.85); display: flex; align-items: center; justify-content: center; flex-direction: column; text-align: center; z-index: 100; }
+  #menu h1 { margin: 0 0 18px; font-size: 38px; }
+  #menu p { margin: 4px 0; opacity: 0.85; font-size: 16px; }
+  #menu button { margin-top: 28px; padding: 14px 34px; font-size: 18px; cursor: pointer; background: #ffcc44; border: none; color: #000; border-radius: 6px; font-weight: bold; }
+  #menu button:hover { background: #ffdd66; }
+  #menu.hidden { display: none; }
+  #hud { position: fixed; top: 12px; left: 12px; z-index: 10; pointer-events: none; }
+  #status { background: rgba(0,0,0,0.6); padding: 10px 14px; border-radius: 6px; font-size: 15px; }
+  #hint { position: fixed; bottom: 60px; left: 50%; transform: translateX(-50%); background: rgba(200,60,60,0.85); padding: 8px 16px; border-radius: 6px; font-size: 14px; z-index: 10; pointer-events: none; opacity: 0; transition: opacity 0.3s; }
+  #keymap { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,0.55); padding: 8px 16px; border-radius: 6px; font-size: 13px; z-index: 10; pointer-events: none; white-space: nowrap; }
+  #crosshair { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); width: 14px; height: 14px; pointer-events: none; z-index: 10; }
+  #crosshair::before, #crosshair::after { content:''; position:absolute; background: #fff; opacity: 0.7; }
+  #crosshair::before { width: 14px; height: 2px; top: 6px; left: 0; }
+  #crosshair::after { width: 2px; height: 14px; top: 0; left: 6px; }
+  #fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; z-index: 15; }
+  #win { position: fixed; inset: 0; background: rgba(0,0,0,0.95); color: #fff; display: flex; align-items: center; justify-content: center; flex-direction: column; z-index: 30; }
+  #win.hidden { display: none; }
+  #win h1 { font-size: 52px; margin: 0 0 10px; color: #ffcc44; }
+</style>
+</head>
+<body>
+
+<div id="menu">
+  <h1>🗡️ Weapon Match Game ⚔️</h1>
+  <p>Pick a weapon, then walk to the door whose color matches it.</p>
+  <p style="margin-top:14px">🪵 Wooden Knife → 🟨 Gold Door</p>
+  <p>⚔️ Iron Sword → 🟥 Red Door</p>
+  <p>🪓 Gold Axe → 🟦 Blue Door</p>
+  <p style="margin-top:18px; font-size: 14px; opacity: 0.7">WASD: move · Mouse: look · 1/2/3: grab · E: open door · R: reset</p>
+  <button id="startbtn">Click to Play</button>
+</div>
+
+<div id="hud"><div id="status">Step 1: Pick a weapon</div></div>
+<div id="hint"></div>
+<div id="keymap">WASD move · Mouse look · 1/2/3 grab · E open · R reset · Esc exit</div>
+<div id="crosshair"></div>
+<div id="fade"></div>
+<div id="win" class="hidden">
+  <h1>🎉 YOU WIN!</h1>
+  <p>Press R to play again</p>
+</div>
+
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+}}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+// ====== SCENE SETUP ======
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x1a1a22);
+scene.fog = new THREE.Fog(0x1a1a22, 8, 25);
+
+const camera = new THREE.PerspectiveCamera(75, innerWidth/innerHeight, 0.05, 100);
+camera.position.set(0, 1.6, 4);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+const controls = new PointerLockControls(camera, renderer.domElement);
+scene.add(controls.getObject());
+
+// ====== LIGHTS ======
+scene.add(new THREE.AmbientLight(0xffffff, 0.5));
+const l1 = new THREE.PointLight(0xfff0e0, 1.5, 30); l1.position.set(-2, 2.5, 2); scene.add(l1);
+const l2 = new THREE.PointLight(0xe0eeff, 1.0, 30); l2.position.set(3, 2.5, 0);  scene.add(l2);
+const l3 = new THREE.PointLight(0xfff0e0, 1.2, 30); l3.position.set(0, 2.5, -5); scene.add(l3);
+
+// ====== ROOM ======
+// Coords: +X right, +Y up, player starts at +Z, doors at -Z
+const W=10, D=16, H=3;
+const WALL_Z = -8;  // front wall (doors are here)
+
+const makeBox = (w,h,d,x,y,z, color) => {
+  const m = new THREE.Mesh(
+    new THREE.BoxGeometry(w,h,d),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.8 })
+  );
+  m.position.set(x,y,z); scene.add(m); return m;
+};
+
+// Floor + ceiling
+makeBox(W, 0.1, D, 0, -0.05, 0, 0x888888);
+makeBox(W, 0.1, D, 0, H,     0, 0x444444);
+// Walls
+makeBox(0.1, H, D, -W/2, H/2, 0, 0x9a8878);  // left
+makeBox(0.1, H, D,  W/2, H/2, 0, 0x9a8878);  // right
+makeBox(W,   H, 0.1, 0, H/2, D/2, 0x9a8878); // back (behind player)
+
+// Front wall with 3 door openings
+const DH = 2.0, DB = 0.15;         // door height, bottom gap
+const TOP_H = H - DB - DH;
+makeBox(W, DB, 0.1, 0, DB/2, WALL_Z, 0x9a8878);           // bottom strip
+makeBox(W, TOP_H, 0.1, 0, DB + DH + TOP_H/2, WALL_Z, 0x9a8878); // top strip
+// Vertical segments between door openings
+// Doors centered at x = -3.5, 0, 3.5 | opening width 1.5 each
+// Segments: [-5,-4.25], [-2.75,-0.75], [0.75,2.75], [4.25,5]
+makeBox(0.75, DH, 0.1, -4.625, DB + DH/2, WALL_Z, 0x9a8878);
+makeBox(2.0,  DH, 0.1, -1.75,  DB + DH/2, WALL_Z, 0x9a8878);
+makeBox(2.0,  DH, 0.1,  1.75,  DB + DH/2, WALL_Z, 0x9a8878);
+makeBox(0.75, DH, 0.1,  4.625, DB + DH/2, WALL_Z, 0x9a8878);
+
+// ====== DOORS (with hinge at left edge) ======
+function makeDoor(color, cx) {
+  const group = new THREE.Group();
+  const panel = new THREE.Mesh(
+    new THREE.BoxGeometry(1.45, 1.95, 0.04),
+    new THREE.MeshStandardMaterial({ color, roughness: 0.6 })
+  );
+  panel.position.x = 0.725;  // offset so group origin is at left edge (hinge)
+  group.add(panel);
+  // Door handle
+  const handle = new THREE.Mesh(
+    new THREE.SphereGeometry(0.04),
+    new THREE.MeshStandardMaterial({ color: 0xffcc44, metalness: 0.9, roughness: 0.2 })
+  );
+  handle.position.set(1.3, 0, 0.04);
+  group.add(handle);
+  group.position.set(cx - 0.725, DB + DH/2, WALL_Z);
+  scene.add(group);
+  return group;
+}
+const doors = {
+  knife: makeDoor(0xffcc44, -3.5),  // Gold
+  sword: makeDoor(0xdd2222, 0),     // Red
+  axe:   makeDoor(0x3366ee, 3.5),   // Blue
+};
+const doorX = { knife: -3.5, sword: 0, axe: 3.5 };
+
+// ====== TABLE ======
+const table = new THREE.Group();
+const top = new THREE.Mesh(
+  new THREE.BoxGeometry(7, 0.08, 1.6),
+  new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.7 })
+);
+top.position.set(0, 0.86, -2);
+table.add(top);
+for (const [x,z] of [[-3.3,-1.3],[-3.3,-2.7],[3.3,-1.3],[3.3,-2.7]]) {
+  const leg = new THREE.Mesh(
+    new THREE.BoxGeometry(0.1, 0.82, 0.1),
+    new THREE.MeshStandardMaterial({ color: 0x6b421f, roughness: 0.8 })
+  );
+  leg.position.set(x, 0.41, z);
+  table.add(leg);
+}
+scene.add(table);
+
+// ====== WEAPONS ======
+function makeWeapon(color, metal, cx, length) {
+  const group = new THREE.Group();
+  const handle = new THREE.Mesh(
+    new THREE.BoxGeometry(0.04, 0.04, 0.18),
+    new THREE.MeshStandardMaterial({ color: 0x5a3615, roughness: 0.9 })
+  );
+  handle.position.z = -length/2 + 0.09;
+  group.add(handle);
+  const blade = new THREE.Mesh(
+    new THREE.BoxGeometry(0.07, 0.012, length - 0.18),
+    new THREE.MeshStandardMaterial({ color, metalness: metal, roughness: 0.25 })
+  );
+  blade.position.z = 0.09;
+  group.add(blade);
+  group.position.set(cx, 0.92, -2);
+  scene.add(group);
+  return group;
+}
+const weapons = {
+  knife: makeWeapon(0xdddddd, 0.85, -2.5, 0.30),
+  sword: makeWeapon(0xeeeeee, 1.0,   0.0, 0.70),
+  axe:   makeWeapon(0xffcc44, 1.0,   2.5, 0.40),
+};
+// Axe head (bigger lump at tip)
+const axeHead = new THREE.Mesh(
+  new THREE.BoxGeometry(0.25, 0.14, 0.08),
+  new THREE.MeshStandardMaterial({ color: 0xffcc44, metalness: 1.0, roughness: 0.2 })
+);
+axeHead.position.z = 0.18;
+weapons.axe.add(axeHead);
+
+const weaponRest = {
+  knife: new THREE.Vector3(-2.5, 0.92, -2),
+  sword: new THREE.Vector3(0.0, 0.92, -2),
+  axe:   new THREE.Vector3(2.5, 0.92, -2),
+};
+
+// ====== HANDS (attached to camera) ======
+const handR = new THREE.Mesh(
+  new THREE.BoxGeometry(0.09, 0.10, 0.10),
+  new THREE.MeshStandardMaterial({ color: 0xf4cfa7, roughness: 0.8 })
+);
+handR.position.set(0.20, -0.32, -0.55);
+camera.add(handR);
+const armR = new THREE.Mesh(
+  new THREE.BoxGeometry(0.08, 0.10, 0.38),
+  new THREE.MeshStandardMaterial({ color: 0x3355aa, roughness: 0.85 })
+);
+armR.position.set(0.22, -0.40, -0.35);
+camera.add(armR);
+const handL = new THREE.Mesh(handR.geometry, handR.material);
+handL.position.set(-0.20, -0.32, -0.55);
+camera.add(handL);
+const armL = new THREE.Mesh(armR.geometry, armR.material);
+armL.position.set(-0.22, -0.40, -0.35);
+camera.add(armL);
+
+// ====== GAME STATE ======
+let gameState = 'IDLE';
+let heldWeapon = null;
+let grabAnim = null;
+let doorAnim = null;
+const HAND_REST = { x: 0.20, y: -0.32, z: -0.55 };
+const HAND_REACH = { x: 0.12, y: -0.60, z: -0.90 };
+const HAND_HELD = { x: 0.10, y: -0.22, z: -0.55 };
+
+function setStatus(s) { document.getElementById('status').textContent = s; }
+function showHint(s, dur=2000) {
+  const h = document.getElementById('hint');
+  h.textContent = s;
+  h.style.opacity = 1;
+  clearTimeout(showHint._t);
+  showHint._t = setTimeout(() => h.style.opacity = 0, dur);
+}
+
+function dist2D(a, b) { return Math.hypot(a.x - b.x, a.z - b.z); }
+
+function tryGrab(which) {
+  if (dist2D(camera.position, weaponRest[which]) > 3.5) {
+    showHint(`Too far — walk closer to the ${which}`);
+    return;
+  }
+  grabAnim = { weapon: which, start: performance.now() };
+  setStatus(`Picking up ${which}...`);
+}
+
+function tryOpenDoor() {
+  const playerPos = camera.position;
+  let nearest = 'sword', nd = Infinity;
+  for (const [w, x] of Object.entries(doorX)) {
+    const dd = Math.abs(playerPos.x - x);
+    if (dd < nd) { nd = dd; nearest = w; }
+  }
+  const doorWorldPos = new THREE.Vector3(doorX[nearest], 1, WALL_Z);
+  if (dist2D(playerPos, doorWorldPos) > 3.0) {
+    showHint('Walk closer to a door');
+    return;
+  }
+  if (nearest !== heldWeapon) {
+    showHint(`Wrong door! The ${heldWeapon} opens a different color.`);
+    return;
+  }
+  doorAnim = { which: nearest, start: performance.now(), startZ: camera.position.z, startX: camera.position.x };
+  gameState = 'OPENED';
+  setStatus('The door swings open...');
+}
+
+function resetGame() {
+  for (const k in weapons) {
+    if (weapons[k].parent === camera) camera.remove(weapons[k]);
+    if (weapons[k].parent !== scene) scene.add(weapons[k]);
+    weapons[k].position.copy(weaponRest[k]);
+    weapons[k].rotation.set(0, 0, 0);
+    weapons[k].visible = true;
+  }
+  table.visible = true;
+  for (const d in doors) doors[d].rotation.y = 0;
+  camera.position.set(0, 1.6, 4);
+  camera.rotation.set(0, 0, 0);
+  controls.getObject().rotation.set(0, 0, 0);
+  gameState = 'IDLE'; heldWeapon = null; grabAnim = null; doorAnim = null;
+  document.getElementById('fade').style.opacity = 0;
+  document.getElementById('win').classList.add('hidden');
+  handR.position.set(HAND_REST.x, HAND_REST.y, HAND_REST.z);
+  armR.position.set(HAND_REST.x + 0.02, HAND_REST.y - 0.08, HAND_REST.z + 0.2);
+  setStatus('Step 1: Pick a weapon (press 1, 2, or 3)');
+}
+
+// ====== INPUT ======
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if (!controls.isLocked && e.code !== 'KeyR') return;
+  if (e.code === 'KeyR') { resetGame(); return; }
+  if (gameState === 'IDLE' && !grabAnim) {
+    const m = { Digit1:'knife', Digit2:'sword', Digit3:'axe', KeyG:'sword' };
+    if (m[e.code]) tryGrab(m[e.code]);
+  }
+  if (gameState === 'HOLDING' && !doorAnim && ['KeyE','Enter','Space'].includes(e.code)) {
+    tryOpenDoor();
+  }
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+document.getElementById('startbtn').addEventListener('click', () => controls.lock());
+controls.addEventListener('lock', () => document.getElementById('menu').classList.add('hidden'));
+controls.addEventListener('unlock', () => {
+  if (gameState !== 'COMPLETED') document.getElementById('menu').classList.remove('hidden');
+});
+
+// ====== ANIMATIONS ======
+function lerp(a, b, t) { return a + (b - a) * t; }
+function ease(t) { return 1 - Math.pow(1 - t, 2); }
+
+function updateGrab(now) {
+  const t = (now - grabAnim.start) / 1000;
+  const w = weapons[grabAnim.weapon];
+  if (t < 0.4) {
+    const k = ease(t / 0.4);
+    handR.position.x = lerp(HAND_REST.x, HAND_REACH.x, k);
+    handR.position.y = lerp(HAND_REST.y, HAND_REACH.y, k);
+    handR.position.z = lerp(HAND_REST.z, HAND_REACH.z, k);
+  } else if (t < 0.8) {
+    if (w.parent !== camera) {
+      scene.remove(w);
+      camera.add(w);
+      w.position.set(0.1, -0.5, -0.9);
+      w.rotation.set(Math.PI * 0.15, 0, Math.PI * 0.15);
+      for (const k in weapons) if (k !== grabAnim.weapon) weapons[k].visible = false;
+      table.visible = false;
+      gameState = 'HOLDING';
+      heldWeapon = grabAnim.weapon;
+      setStatus(`Holding ${heldWeapon} — walk to matching door, press E`);
+    }
+    const k = ease((t - 0.4) / 0.4);
+    handR.position.x = lerp(HAND_REACH.x, HAND_HELD.x, k);
+    handR.position.y = lerp(HAND_REACH.y, HAND_HELD.y, k);
+    handR.position.z = lerp(HAND_REACH.z, HAND_HELD.z, k);
+    w.position.x = lerp(0.1, 0.1, k);
+    w.position.y = lerp(-0.5, -0.2, k);
+    w.position.z = lerp(-0.9, -0.55, k);
+  } else {
+    grabAnim = null;
+  }
+  armR.position.x = handR.position.x + 0.02;
+  armR.position.y = handR.position.y - 0.08;
+  armR.position.z = handR.position.z + 0.2;
+}
+
+const fadeEl = document.getElementById('fade');
+function updateDoor(now) {
+  const t = (now - doorAnim.start) / 1000;
+  const door = doors[doorAnim.which];
+  if (t < 1.2) {
+    const k = 1 - Math.pow(1 - t/1.2, 3);
+    door.rotation.y = -Math.PI/2 * k;
+  } else if (t < 4.0) {
+    const k = ease((t - 1.2) / 2.8);
+    camera.position.x = lerp(doorAnim.startX, doorX[doorAnim.which], k);
+    camera.position.z = lerp(doorAnim.startZ, WALL_Z - 2, k);
+    fadeEl.style.opacity = k * 0.98;
+  } else {
+    gameState = 'COMPLETED';
+    document.getElementById('win').classList.remove('hidden');
+    setStatus('🎉 GAME COMPLETE! Press R to play again');
+    doorAnim = null;
+    controls.unlock();
+  }
+}
+
+// ====== MAIN LOOP ======
+let prev = performance.now();
+function animate() {
+  const now = performance.now();
+  const dt = Math.min((now - prev) / 1000, 0.1);
+  prev = now;
+
+  if (controls.isLocked && !doorAnim) {
+    const speed = 4.5;
+    const forward = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0);
+    const right = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
+    if (forward) controls.moveForward(forward * speed * dt);
+    if (right)   controls.moveRight(right * speed * dt);
+    const p = camera.position;
+    p.x = Math.max(-W/2 + 0.5, Math.min(W/2 - 0.5, p.x));
+    p.z = Math.max(WALL_Z + 0.5, Math.min(D/2 - 0.5, p.z));
+    p.y = 1.6;
+  }
+
+  if (grabAnim) updateGrab(now);
+  if (doorAnim) updateDoor(now);
+
+  renderer.render(scene, camera);
+  requestAnimationFrame(animate);
+}
+
+resetGame();
+animate();
+</script>
+</body>
+</html>
